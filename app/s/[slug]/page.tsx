@@ -2,6 +2,7 @@ import { HeartPulse, Leaf, Scissors, Sparkles } from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
 
+import CustomerFavorite from "@/components/customer-favorite";
 import Header from "@/components/header";
 import ReservationForm from "@/components/reservation-form";
 import { getSalon } from "@/data/barbershop";
@@ -10,8 +11,9 @@ import { salonCategories } from "@/lib/salon-directory";
 
 const salonIcons = { salon: Sparkles, barbershop: Scissors, clinic: HeartPulse, nutrition: Leaf };
 
-export default async function SalonPage({ params }: { params: Promise<{ slug: string }> }) {
-  const { slug } = await params;
+export default async function SalonPage({ params, searchParams }: { params: Promise<{ slug: string }>; searchParams: Promise<{ servico?: string | string[] }> }) {
+  const [{ slug }, { servico }] = await Promise.all([params,searchParams]);
+  const selected = typeof servico === "string" ? servico : undefined;
   const salon = await getSalon(slug);
   const Icon = salonIcons[salon.layout] ?? Sparkles;
   const brand = getSalonBrand(slug);
@@ -48,8 +50,9 @@ export default async function SalonPage({ params }: { params: Promise<{ slug: st
             </div>
           </header>
           <section id="agendamento" className="salon-reservation" aria-label="Agendamento">
-            <ReservationForm slug={slug} services={salon.services} />
+            <ReservationForm key={selected} slug={slug} services={salon.services} initialService={selected} />
           </section>
+          <CustomerFavorite key={slug} slug={slug} />
           <Link className="salon-admin-link" href={"/s/" + encodeURIComponent(slug) + "/admin"}>
             Área administrativa
           </Link>

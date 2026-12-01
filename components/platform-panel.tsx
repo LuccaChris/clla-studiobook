@@ -53,7 +53,7 @@ export default function PlatformPanel() {
 
   useEffect(() => {
     const controller = new AbortController();
-    void reload(controller.signal).catch(() => { if (!controller.signal.aborted) setPhase("error"); });
+    void Promise.resolve().then(() => reload(controller.signal)).catch(() => { if (!controller.signal.aborted) setPhase("error"); });
     return () => controller.abort();
   }, [reload]);
 

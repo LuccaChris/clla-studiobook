@@ -1,0 +1,21 @@
+[Unit]
+Description=StudioBook web (Next.js)
+After=studiobook-api.service
+Wants=studiobook-api.service
+
+[Service]
+User=studiobook
+Group=studiobook
+WorkingDirectory=/srv/studiobook/current/web
+Environment=NODE_ENV=production
+Environment=STUDIOBOOK_API_URL=http://127.0.0.1:5080
+ExecStart=/usr/bin/node node_modules/next/dist/bin/next start --hostname 127.0.0.1 --port 3080
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+
+[Install]
+WantedBy=multi-user.target

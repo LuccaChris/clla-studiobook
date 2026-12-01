@@ -37,8 +37,8 @@ function useCalendarValues(path: string, refresh: number) {
   return result?.path === path && result.refresh === refresh ? result : undefined;
 }
 
-export default function ReservationForm({ slug, services }: { slug: string; services: Service[] }) {
-  const [serviceId, setService] = useState(services[0]?.id ?? "");
+export default function ReservationForm({ slug, services, initialService }: { slug: string; services: Service[]; initialService?: string }) {
+  const [serviceId, setService] = useState(services.find((service) => service.id === initialService)?.id ?? services[0]?.id ?? "");
   const [month, setMonth] = useState(() => salonToday().slice(0, 7));
   const [day, setDay] = useState("");
   const [time, setTime] = useState("");
@@ -51,7 +51,7 @@ export default function ReservationForm({ slug, services }: { slug: string; serv
   const [waiting, setWaiting] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [message, setMessage] = useState("");
-  const [confirmation, setConfirmation] = useState<{ code: string; saved: boolean }>();
+  const [confirmation, setConfirmation] = useState<{ code: string; saved: boolean; inAccount: boolean }>();
 
   const base = "/api/salons/" + encodeURIComponent(slug);
   const today = salonToday();
@@ -88,9 +88,9 @@ export default function ReservationForm({ slug, services }: { slug: string; serv
       try {
         const response = await postJson(base + "/bookings", { serviceId, day, time, customer, phone, expectedPriceInCents: quote.priceInCents, expectedMinutes: quote.minutes });
         if (response.ok) {
-          const data: { manageCode?: unknown } = await response.json().catch(() => ({}));
+          const data: { manageCode?: unknown; savedToAccount?: boolean } = await response.json().catch(() => ({}));
           if (validBookingCode(data.manageCode))
-            setConfirmation({ code: data.manageCode, saved: saveCode(data.manageCode) });
+            setConfirmation({ code: data.manageCode, saved: !data.savedToAccount && saveCode(data.manageCode), inAccount: data.savedToAccount === true });
           else setConfirmation(undefined);
           setMessage("Agendamento confirmado para " + day.split("-").reverse().join("/") + " às " + time + ".");
           setCustomer("");
@@ -210,7 +210,8 @@ export default function ReservationForm({ slug, services }: { slug: string; serv
           <Link className="font-semibold underline underline-offset-4" href={bookingLink(confirmation.code)}>
             Ver detalhes do agendamento
           </Link>
-          {!confirmation.saved && <p className="text-sm">Guarde o link privado. Este navegador não conseguiu salvar seu agendamento.</p>}
+          {confirmation.inAccount && <p className="text-sm">Salvo na sua conta. Abra <Link className="underline" href="/agendamentos">Meus agendamentos</Link> a qualquer momento.</p>}
+          {!confirmation.saved && !confirmation.inAccount && <p className="text-sm">Guarde o link privado. Este navegador não conseguiu salvar seu agendamento.</p>}
         </div>
       )}
     </form>

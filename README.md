@@ -13,6 +13,7 @@ psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/003-client-bookings.sql
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/004-admin-settings.sql
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/005-admin-business.sql
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/006-platform-owner.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/007-customer-accounts.sql
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/demo.sql
 export ConnectionStrings__StudioBook='Host=localhost;Database=studiobook;Username=studiobook;Password=SUA_SENHA'
 # No Bash, leia a senha administrativa sem gravá-la no histórico.
@@ -35,7 +36,7 @@ Para incluir outro estabelecimento, use os INSERTs do arquivo de demonstração 
 
 Cada estabelecimento tem uma agenda e uma conta administrativa próprias. Os horários padrão vão de segunda a sábado, das 9h às 18h no fuso de São Paulo. O administrador pode ajustar horários e duração dos serviços pelo painel. A reserva considera a duração completa e os atendimentos existentes, em intervalos de início de 15 minutos, até 90 dias à frente. O cliente recebe a confirmação na própria página. O administrador consulta o dia, cria, remarca e cancela reservas.
 
-Em produção, publique o Next com HTTPS, mantenha a API atrás do proxy e persista as chaves de Data Protection do ASP.NET Core para preservar sessões entre reinícios e réplicas. Aplique os seis arquivos de migração em ordem antes de iniciar a aplicação. Em instalações anteriores à proteção das tabelas na migração 001, reaplique `db/001-studiobook.sql` com o proprietário das tabelas e o esquema `public` como padrão. O script pode ser repetido e ativa RLS nas quatro tabelas iniciais, inclusive `salon_admin`, na mesma transação. A conexão PostgreSQL da API deve usar o proprietário das tabelas ou um papel de servidor com as permissões e políticas necessárias.
+Em produção, publique o Next com HTTPS, mantenha a API atrás do proxy e persista as chaves de Data Protection do ASP.NET Core para preservar sessões entre reinícios e réplicas. Aplique os sete arquivos de migração em ordem antes de iniciar a aplicação. Em instalações anteriores à proteção das tabelas na migração 001, reaplique `db/001-studiobook.sql` com o proprietário das tabelas e o esquema `public` como padrão. O script pode ser repetido e ativa RLS nas quatro tabelas iniciais, inclusive `salon_admin`, na mesma transação. A conexão PostgreSQL da API deve usar o proprietário das tabelas ou um papel de servidor com as permissões e políticas necessárias.
 
 ## Verificar o isolamento
 
@@ -113,3 +114,12 @@ Em bancos existentes, aplique `db/006-platform-owner.sql` antes de publicar a AP
 O Master cadastra o responsável, controla o status e cria ou redefine uma conta por estúdio. Também pode bloquear apenas o login do responsável, sem tirar o salão do ar. A senha temporária é exibida uma vez, expira em 48 horas e deve ser trocada no primeiro acesso; compartilhe-a por canal seguro. Gestão completa libera a administração do próprio local. Agenda somente leitura não permite editar nem consultar o financeiro. Clientes finais continuam sem conta e reservam como antes.
 
 Em um banco descartável com as migrações e dados de demonstração, configure `TEST_ORIGIN`, `TEST_PLATFORM_EMAIL`, `TEST_PLATFORM_PASSWORD`, `TEST_EMAIL_A` e `TEST_PASSWORD_A` e execute `node tests/platform-owner.mjs`. Não rode contra produção: o teste cria e altera estabelecimento fictício.
+
+
+## Conta opcional do cliente
+
+Em `/agendamentos` o visitante pode criar conta com nome de usuário e senha. Sem cadastro, pode continuar reservando e gerenciando pelo link privado. A conta guarda reservas feitas enquanto conectado e favoritos sincronizados. Uma reserva anterior só é vinculada quando o cliente usa explicitamente seu link privado; nome, telefone e e-mail não dão acesso a reservas. O histórico permite repetir um serviço ativo sem reservar automaticamente: cliente confirma o preço, a data e o horário atuais. Ao criar ou recuperar a conta, guarde a chave exibida uma única vez; não existe recuperação por e-mail nesta versão.
+
+Excluir a conta remove os favoritos e o vínculo com o histórico, sem cancelar os agendamentos nem apagar o registro do estabelecimento. Entre no repositório com `TEST_ORIGIN` apontando para API e PostgreSQL descartáveis e rode `node tests/customer-accounts.mjs`. O script cria e altera dados fictícios. A migração 007 deve ser aplicada antes de publicar a API e o site juntos, depois da 006.
+
+Para a VPS, veja [o roteiro de publicação isolada](deploy/vps/README.md).

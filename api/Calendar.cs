@@ -73,7 +73,7 @@ static class Calendar
             while (await reader.ReadAsync()) days.Add(reader.GetFieldValue<DateOnly>(0));
             return Results.Ok(days);
         });
-        salon.MapPost("/bookings",async (string slug,Reservation input) =>
+        salon.MapPost("/bookings",async (string slug,Reservation input,HttpContext ctx) =>
         {
             if (string.IsNullOrWhiteSpace(input.Customer) || input.Customer.Length>100 ||
                 string.IsNullOrWhiteSpace(input.ServiceId) ||
@@ -81,8 +81,15 @@ static class Calendar
                 return Results.BadRequest();
             var phone=AdminSettings.NormalizePhone(input.Phone);
             if (!string.IsNullOrWhiteSpace(input.Phone) && phone is null) return Results.BadRequest();
+            var accountId=await CustomerAccounts.OptionalId(ctx);
             await using var conn=await db.OpenConnectionAsync();
             await using var tx=await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted);
+            if (accountId is Guid account)
+            {
+                await using var verify=new NpgsqlCommand("SELECT id FROM public.customer_account WHERE id=$1 FOR KEY SHARE",conn,tx);
+                verify.Parameters.AddWithValue(account);
+                if (await verify.ExecuteScalarAsync(ctx.RequestAborted) is not Guid) accountId=null;
+            }
             // Serialize check + insert for the same salon, also across API replicas.
             await using var gate=new NpgsqlCommand("""SELECT id FROM "BarberShop" WHERE slug=$1 AND platform_active FOR UPDATE""",conn,tx);
             gate.Parameters.AddWithValue(slug);
@@ -106,8 +113,8 @@ static class Calendar
             var secret = RandomNumberGenerator.GetBytes(32);
             var id = Guid.NewGuid();
             await using var insert=new NpgsqlCommand("""
-                INSERT INTO booking(id,salon_id,service_name,customer,starts_at,ends_at,service_id,price_in_cents,manage_hash,origin,customer_phone)
-                SELECT $4,$5,s.nome,$6,tick,tick+s.minutes*interval '1 minute',s.id,s."priceInCents",$8,'studiobook',$9
+                INSERT INTO booking(id,salon_id,service_name,customer,starts_at,ends_at,service_id,price_in_cents,manage_hash,origin,customer_phone,customer_account_id)
+                SELECT $4,$5,s.nome,$6,tick,tick+s.minutes*interval '1 minute',s.id,s."priceInCents",$8,'studiobook',$9,$10
                 FROM (
                 """ + DailyAvailability + """
 
@@ -121,46 +128,78 @@ static class Calendar
             insert.Parameters.AddWithValue(input.Day.ToDateTime(time));
             insert.Parameters.AddWithValue(SHA256.HashData(secret));
             insert.Parameters.Add(AdminSettings.NullableParameter(NpgsqlTypes.NpgsqlDbType.Text,phone));
+            insert.Parameters.Add(AdminSettings.NullableParameter(NpgsqlTypes.NpgsqlDbType.Uuid,accountId));
             if(await insert.ExecuteNonQueryAsync()!=1) return Results.Conflict();
             await tx.CommitAsync();
-            return Results.Ok(new { time=input.Time, day=input.Day, manageCode=Convert.ToHexStringLower(secret) });
+            return Results.Ok(new { time=input.Time, day=input.Day, manageCode=Convert.ToHexStringLower(secret), savedToAccount=accountId is not null });
         });
     }
 
     public static void MapCustomer(WebApplication app, NpgsqlDataSource db)
     {
         var customer = app.MapGroup("/api/salons/customer-bookings").RequireRateLimiting("customer");
-        customer.MapPost("/details", async (BookingCode input, HttpContext ctx) =>
+        customer.MapPost("/details", (BookingCode input, HttpContext ctx) =>
+            Details(db, BookingAccess.FromLink(input.Code), ctx.RequestAborted));
+        customer.MapPost("/slots", (BookingDay input, HttpContext ctx) =>
+            Available(db, BookingAccess.FromLink(input.Code), input.Day, ctx.RequestAborted));
+        customer.MapPost("/cancel", (BookingRevision input, HttpContext ctx) =>
+            ChangeBooking(db, BookingAccess.FromLink(input.Code), input.Revision, null, ctx.RequestAborted));
+        customer.MapPost("/reschedule", (BookingMove input, HttpContext ctx) =>
+            Move(db, BookingAccess.FromLink(input.Code),input.Revision,input.Day,input.Time,ctx.RequestAborted));
+    }
+
+    public static void MapAccount(RouteGroupBuilder root,NpgsqlDataSource db)
+    {
+        var group=root.MapGroup("/bookings/{id:guid}").RequireRateLimiting("customer");
+        group.MapPost("/details",(Guid id,HttpContext ctx) =>
+            Details(db,BookingAccess.FromAccount(id,CustomerAccounts.Id(ctx.User)!.Value),ctx.RequestAborted));
+        group.MapPost("/slots",(Guid id,AccountBookingDay input,HttpContext ctx) =>
+            Available(db,BookingAccess.FromAccount(id,CustomerAccounts.Id(ctx.User)!.Value),input.Day,ctx.RequestAborted));
+        group.MapPost("/cancel",(Guid id,AccountBookingRevision input,HttpContext ctx) =>
+            ChangeBooking(db,BookingAccess.FromAccount(id,CustomerAccounts.Id(ctx.User)!.Value),input.Revision,null,ctx.RequestAborted));
+        group.MapPost("/reschedule",(Guid id,AccountBookingMove input,HttpContext ctx) =>
+            Move(db,BookingAccess.FromAccount(id,CustomerAccounts.Id(ctx.User)!.Value),input.Revision,input.Day,input.Time,ctx.RequestAborted));
+    }
+
+    sealed record BookingAccess(byte[]? Hash,Guid Id,Guid Account)
+    {
+        public static BookingAccess? FromLink(string? code) => ManageHash(code) is byte[] hash ? new(hash,Guid.Empty,Guid.Empty) : null;
+        public static BookingAccess FromAccount(Guid id,Guid account) => new(null,id,account);
+        public string Where(string prefix="") => Hash is not null ? prefix+"manage_hash=$1" : prefix+"id=$1 AND "+prefix+"customer_account_id=$2";
+        public void Bind(NpgsqlCommand cmd)
         {
-            var hash = ManageHash(input.Code);
-            if (hash is null) return Results.NotFound();
-            var record = await ReadBooking(db, hash, ctx.RequestAborted);
-            return record is null ? Results.NotFound() : Results.Ok(record);
-        });
-        customer.MapPost("/slots", async (BookingDay input, HttpContext ctx) =>
-        {
-            var hash = ManageHash(input.Code);
-            if (hash is null) return Results.NotFound();
-            var record = await ReadBooking(db, hash, ctx.RequestAborted);
-            if (record is null) return Results.NotFound();
-            if (!record.CanChange) return Results.Conflict();
-            await using var cmd = db.CreateCommand(RescheduleAvailability + " ORDER BY tick");
-            AddSelection(cmd, record.Slug, record.ServiceId, input.Day);
-            cmd.Parameters.AddWithValue(record.Id);
-            await using var reader = await cmd.ExecuteReaderAsync(ctx.RequestAborted);
-            var slots = new List<string>();
-            while (await reader.ReadAsync(ctx.RequestAborted))
-                slots.Add(reader.GetDateTime(1).ToString("HH:mm", CultureInfo.InvariantCulture));
-            return Results.Ok(slots);
-        });
-        customer.MapPost("/cancel", async (BookingRevision input, HttpContext ctx) =>
-            await ChangeBooking(db, input.Code, input.Revision, null, ctx.RequestAborted));
-        customer.MapPost("/reschedule", async (BookingMove input, HttpContext ctx) =>
-        {
-            if (!TimeOnly.TryParseExact(input.Time, "HH:mm", CultureInfo.InvariantCulture, DateTimeStyles.None, out var time))
-                return Results.BadRequest();
-            return await ChangeBooking(db, input.Code, input.Revision, input.Day.ToDateTime(time), ctx.RequestAborted);
-        });
+            if (Hash is not null) cmd.Parameters.AddWithValue(Hash);
+            else { cmd.Parameters.AddWithValue(Id); cmd.Parameters.AddWithValue(Account); }
+        }
+    }
+
+    static async Task<IResult> Details(NpgsqlDataSource db,BookingAccess? access,CancellationToken ct)
+    {
+        if (access is null) return Results.NotFound();
+        var record=await ReadBooking(db,access,ct);
+        return record is null ? Results.NotFound() : Results.Ok(record);
+    }
+    static async Task<IResult> Available(NpgsqlDataSource db,BookingAccess? access,DateOnly day,CancellationToken ct)
+    {
+        if (access is null) return Results.NotFound();
+        var record=await ReadBooking(db,access,ct);
+        if (record is null) return Results.NotFound();
+        if (!record.CanChange) return Results.Conflict();
+        if (day.Year is <2000 or >2100) return Results.BadRequest();
+        await using var cmd=db.CreateCommand(RescheduleAvailability+" ORDER BY tick");
+        AddSelection(cmd,record.Slug,record.ServiceId,day);
+        cmd.Parameters.AddWithValue(record.Id);
+        await using var reader=await cmd.ExecuteReaderAsync(ct);
+        var slots=new List<string>();
+        while (await reader.ReadAsync(ct)) slots.Add(reader.GetDateTime(1).ToString("HH:mm",CultureInfo.InvariantCulture));
+        return Results.Ok(slots);
+    }
+    static Task<IResult> Move(NpgsqlDataSource db,BookingAccess? access,int? revision,DateOnly day,string? time,CancellationToken ct)
+    {
+        if (day.Year is <2000 or >2100 ||
+            !TimeOnly.TryParseExact(time,"HH:mm",CultureInfo.InvariantCulture,DateTimeStyles.None,out var parsed))
+            return Task.FromResult<IResult>(Results.BadRequest());
+        return ChangeBooking(db,access,revision,day.ToDateTime(parsed),ct);
     }
 
     static byte[]? ManageHash(string? code)
@@ -175,13 +214,13 @@ static class Calendar
                extract(epoch FROM k.ends_at-k.starts_at)::int/60,
                k.canceled_at IS NOT NULL, k.starts_at <= timezone('America/Sao_Paulo',clock_timestamp()),
                b.platform_active AND k.starts_at > timezone('America/Sao_Paulo',clock_timestamp()) + b.cutoff_hours * interval '1 hour',k.revision,b.cutoff_hours
-        FROM booking k JOIN "BarberShop" b ON b.id=k.salon_id WHERE k.manage_hash=$1
+        FROM booking k JOIN "BarberShop" b ON b.id=k.salon_id WHERE 
         """;
 
-    static async Task<CustomerBooking?> ReadBooking(NpgsqlDataSource db, byte[] hash, CancellationToken ct)
+    static async Task<CustomerBooking?> ReadBooking(NpgsqlDataSource db, BookingAccess access, CancellationToken ct)
     {
-        await using var cmd = db.CreateCommand(ReadSql);
-        cmd.Parameters.AddWithValue(hash);
+        await using var cmd = db.CreateCommand(ReadSql+" "+access.Where("k."));
+        access.Bind(cmd);
         await using var r = await cmd.ExecuteReaderAsync(ct);
         if (!await r.ReadAsync(ct)) return null;
         var starts = r.GetDateTime(7);
@@ -192,20 +231,19 @@ static class Calendar
             status=="upcoming" && r.GetBoolean(11),r.GetInt32(13),r.GetInt32(12));
     }
 
-    static async Task<IResult> ChangeBooking(NpgsqlDataSource db, string? code, int? revision,
+    static async Task<IResult> ChangeBooking(NpgsqlDataSource db, BookingAccess? access, int? revision,
         DateTime? requested, CancellationToken ct)
     {
-        var hash = ManageHash(code);
-        if (hash is null) return Results.NotFound();
+        if (access is null) return Results.NotFound();
         if (revision is null or < 0) return Results.BadRequest();
         await using var conn = await db.OpenConnectionAsync(ct);
         await using var tx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
         // Same gate as new bookings. Competing requests cannot claim a candidate slot mid-move.
         await using var gate = new NpgsqlCommand("""
             SELECT b.slug FROM "BarberShop" b JOIN booking k ON b.id=k.salon_id
-            WHERE k.manage_hash=$1 AND b.platform_active FOR UPDATE OF b
-            """, conn, tx);
-        gate.Parameters.AddWithValue(hash);
+            WHERE b.platform_active AND
+            """+" "+access.Where("k.")+" FOR UPDATE OF b", conn, tx);
+        access.Bind(gate);
         if (await gate.ExecuteScalarAsync(ct) is not string slug) return Results.NotFound();
 
         Guid id;
@@ -215,10 +253,10 @@ static class Calendar
             SELECT id,service_id,starts_at,
                    canceled_at IS NULL AND outcome='scheduled' AND starts_at > timezone('America/Sao_Paulo',clock_timestamp()) + (SELECT cutoff_hours FROM "BarberShop" WHERE id=booking.salon_id) * interval '1 hour'
                    ,revision
-            FROM booking WHERE manage_hash=$1 FOR UPDATE
-            """,conn,tx))
+            FROM booking WHERE
+            """+" "+access.Where()+" FOR UPDATE",conn,tx))
         {
-            current.Parameters.AddWithValue(hash);
+            access.Bind(current);
             await using var r = await current.ExecuteReaderAsync(ct);
             if (!await r.ReadAsync(ct)) return Results.NotFound();
             (id, serviceId, previous) = (r.GetGuid(0),r.GetString(1),r.GetDateTime(2));
@@ -264,3 +302,7 @@ record BookingRevision(string? Code, int? Revision);
 record BookingMove(string? Code, int? Revision, DateOnly Day, string? Time);
 record CustomerBooking(Guid Id, string Slug, string Name, string Address, string ServiceId, string Service,
     int PriceInCents, string Day, string Time, int Minutes, string Status, bool CanChange, int ChangeCutoffHours, int Revision);
+
+record AccountBookingDay(DateOnly Day);
+record AccountBookingRevision(int? Revision);
+record AccountBookingMove(int? Revision,DateOnly Day,string? Time);
