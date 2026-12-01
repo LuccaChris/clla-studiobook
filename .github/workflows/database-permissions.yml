@@ -1,0 +1,59 @@
+name: Initial database permissions
+
+on:
+  pull_request:
+    paths:
+      - db/001-studiobook.sql
+      - .github/workflows/database-permissions.yml
+
+permissions:
+  contents: read
+
+jobs:
+  permissions:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: disposable
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    env:
+      PGHOST: localhost
+      PGUSER: postgres
+      PGPASSWORD: disposable
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check initial tables with permissive default grants
+        run: |
+          psql -v ON_ERROR_STOP=1 <<'SQL'
+          CREATE ROLE anon;
+          CREATE ROLE authenticated;
+          ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO anon, authenticated, PUBLIC;
+          SQL
+          psql -v ON_ERROR_STOP=1 -f db/001-studiobook.sql
+          psql -v ON_ERROR_STOP=1 -f db/001-studiobook.sql
+          psql -v ON_ERROR_STOP=1 <<'SQL'
+          DO $$
+          DECLARE
+              tbl regclass;
+              browser_role text;
+          BEGIN
+              FOREACH tbl IN ARRAY ARRAY['public."BarberShop"', 'public."BarbershopService"',
+                                         'public.booking', 'public.salon_admin']::regclass[] LOOP
+                  IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid = tbl) THEN
+                      RAISE EXCEPTION 'RLS disabled on %', tbl;
+                  END IF;
+                  FOREACH browser_role IN ARRAY ARRAY['anon','authenticated'] LOOP
+                      IF has_table_privilege(browser_role, tbl, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+                         OR has_any_column_privilege(browser_role, tbl, 'SELECT,INSERT,UPDATE,REFERENCES') THEN
+                          RAISE EXCEPTION 'Unexpected grants on % for %', tbl, browser_role;
+                      END IF;
+                  END LOOP;
+              END LOOP;
+          END $$;
+          SQL

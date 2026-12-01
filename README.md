@@ -34,7 +34,7 @@ Para incluir outro estabelecimento, use os INSERTs do arquivo de demonstração 
 
 Cada estabelecimento tem uma agenda e uma conta administrativa próprias. Os horários padrão vão de segunda a sábado, das 9h às 18h no fuso de São Paulo. O administrador pode ajustar horários e duração dos serviços pelo painel. A reserva considera a duração completa e os atendimentos existentes, em intervalos de início de 15 minutos, até 90 dias à frente. O cliente recebe a confirmação na própria página. O administrador consulta o dia, cria, remarca e cancela reservas.
 
-Em produção, publique o Next com HTTPS, mantenha a API atrás do proxy e persista as chaves de Data Protection do ASP.NET Core para preservar sessões entre reinícios e réplicas. Aplique os cinco arquivos de migração em ordem antes de iniciar a aplicação. A conexão PostgreSQL da API deve usar o proprietário das tabelas ou um papel de servidor com as permissões e políticas necessárias.
+Em produção, publique o Next com HTTPS, mantenha a API atrás do proxy e persista as chaves de Data Protection do ASP.NET Core para preservar sessões entre reinícios e réplicas. Aplique os cinco arquivos de migração em ordem antes de iniciar a aplicação. Em instalações anteriores à proteção das tabelas na migração 001, reaplique `db/001-studiobook.sql` com o proprietário das tabelas e o esquema `public` como padrão. O script pode ser repetido e ativa RLS nas quatro tabelas iniciais, inclusive `salon_admin`, na mesma transação. A conexão PostgreSQL da API deve usar o proprietário das tabelas ou um papel de servidor com as permissões e políticas necessárias.
 
 ## Verificar o isolamento
 
