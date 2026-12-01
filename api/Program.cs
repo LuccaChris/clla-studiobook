@@ -4,8 +4,14 @@ using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.RateLimiting;
 using Npgsql;
 
+if (args.SequenceEqual(["platform-owner-hash"]))
+{
+    PlatformOwner.PrintHash();
+    return;
+}
 var builder = WebApplication.CreateBuilder(args);
 var cs = builder.Configuration.GetConnectionString("StudioBook")
     ?? throw new InvalidOperationException("Configure ConnectionStrings__StudioBook.");
@@ -38,10 +44,11 @@ builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationSc
     o.ExpireTimeSpan = TimeSpan.FromHours(8);
     o.Events.OnRedirectToLogin = ctx => { ctx.Response.StatusCode = 401; return Task.CompletedTask; };
 });
-builder.Services.AddAuthorization();
+PlatformOwner.Configure(builder);
 builder.Services.AddRateLimiter(o =>
 {
     o.RejectionStatusCode = 429;
+    o.AddFixedWindowLimiter("platform-login", limiter => { limiter.PermitLimit = 8; limiter.Window = TimeSpan.FromMinutes(1); });
     o.AddPolicy("customer", (HttpContext ctx) => RateLimitPartition.GetFixedWindowLimiter(
         ctx.Connection.RemoteIpAddress?.ToString() ?? "", _ => new FixedWindowRateLimiterOptions
         { PermitLimit = 120, Window = TimeSpan.FromMinutes(1) }));
@@ -65,7 +72,7 @@ app.Use(async (ctx, next) =>
 
 app.MapGet("/api/salons", async () =>
 {
-    await using var cmd = db.CreateCommand("""SELECT slug,nome,address,"imageUrl" FROM "BarberShop" ORDER BY nome,id""");
+    await using var cmd = db.CreateCommand("""SELECT slug,nome,address,"imageUrl" FROM "BarberShop" WHERE platform_active ORDER BY nome,id""");
     await using var r = await cmd.ExecuteReaderAsync();
     var salons = new List<object>();
     while (await r.ReadAsync()) salons.Add(new { slug=r.GetString(0), name=r.GetString(1), address=r.GetString(2), imageUrl=r.GetString(3) });
@@ -77,7 +84,7 @@ app.MapGet("/api/salons/directory/lookup", async (string? phone) =>
 
     await using var cmd = db.CreateCommand("""
         SELECT slug, nome, address, layout
-        FROM "BarberShop" WHERE directory_phone=$1
+        FROM "BarberShop" WHERE directory_phone=$1 AND platform_active
         """);
     cmd.Parameters.AddWithValue(number);
     await using var reader = await cmd.ExecuteReaderAsync();
@@ -97,7 +104,7 @@ salon.MapGet("", async (string slug) =>
     await using var cmd = db.CreateCommand("""
         SELECT b.nome,b.address,b.description,b."imageUrl",b.layout,s.id,s.nome,s."priceInCents",s.minutes,s.preparation
         FROM "BarberShop" b LEFT JOIN "BarbershopService" s ON s."barbershopId"=b.id AND s.active
-        WHERE b.slug=$1 ORDER BY s.nome,s.id
+        WHERE b.slug=$1 AND b.platform_active ORDER BY s.nome,s.id
         """);
     cmd.Parameters.AddWithValue(slug);
     await using var r = await cmd.ExecuteReaderAsync();
@@ -118,10 +125,11 @@ salon.MapGet("", async (string slug) =>
 });
 salon.MapPost("/login", async (string slug, Login input, HttpContext ctx) =>
 {
-    if (string.IsNullOrWhiteSpace(input.Email) || string.IsNullOrEmpty(input.Password)) return Results.Unauthorized();
+    if (string.IsNullOrWhiteSpace(input.Email) || input.Password is not { Length: > 0 and <= 128 }) return Results.Unauthorized();
     await using var cmd=db.CreateCommand("""
-        SELECT a.password_hash,a.salon_id FROM salon_admin a JOIN "BarberShop" b ON b.id=a.salon_id
-        WHERE b.slug=$1 AND a.email=$2
+        SELECT a.password_hash,a.salon_id,a.session_version FROM salon_admin a JOIN "BarberShop" b ON b.id=a.salon_id
+        WHERE b.slug=$1 AND a.email=$2 AND b.platform_active AND a.account_enabled
+          AND (a.temporary_until IS NULL OR a.temporary_until > now())
         """);
     cmd.Parameters.AddWithValue(slug);
     cmd.Parameters.AddWithValue(input.Email.Trim().ToLowerInvariant());
@@ -129,20 +137,13 @@ salon.MapPost("/login", async (string slug, Login input, HttpContext ctx) =>
     if (!await reader.ReadAsync() ||
         hasher.VerifyHashedPassword(slug, reader.GetString(0), input.Password) == PasswordVerificationResult.Failed)
         return Results.Unauthorized();
-    var identity = new ClaimsIdentity(new[]{new Claim("salon_id",reader.GetString(1))}, CookieAuthenticationDefaults.AuthenticationScheme);
+    var identity = new ClaimsIdentity(new[]{new Claim("salon_id",reader.GetString(1)),new Claim("salon_version",reader.GetInt64(2).ToString(System.Globalization.CultureInfo.InvariantCulture))}, CookieAuthenticationDefaults.AuthenticationScheme);
     await ctx.SignInAsync(new ClaimsPrincipal(identity));
     return Results.NoContent();
 }).RequireRateLimiting("login");
 var admin=salon.MapGroup("/admin").RequireAuthorization();
-admin.AddEndpointFilter(async (ctx,next) =>
-{
-    await using var check = db.CreateCommand("""SELECT id FROM "BarberShop" WHERE slug=$1""");
-    check.Parameters.AddWithValue((string)ctx.HttpContext.Request.RouteValues["slug"]!);
-    if (await check.ExecuteScalarAsync() is not string id || id != ctx.HttpContext.User.FindFirstValue("salon_id"))
-        return Results.StatusCode(403);
-    return await next(ctx);
-});
-admin.MapPost("/logout", async (HttpContext ctx) => { await ctx.SignOutAsync(); return Results.NoContent(); });
+SalonAccess.Map(admin, db, hasher);
+PlatformOwner.Map(app, db);
 AdminBusiness.Map(admin, db);
 AdminExceptions.Map(admin, db);
 AdminSettings.Map(admin, db);

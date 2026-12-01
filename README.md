@@ -12,6 +12,7 @@ psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/002-client-directory.sql
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/003-client-bookings.sql
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/004-admin-settings.sql
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/005-admin-business.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/006-platform-owner.sql
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/demo.sql
 export ConnectionStrings__StudioBook='Host=localhost;Database=studiobook;Username=studiobook;Password=SUA_SENHA'
 # No Bash, leia a senha administrativa sem gravá-la no histórico.
@@ -34,7 +35,7 @@ Para incluir outro estabelecimento, use os INSERTs do arquivo de demonstração 
 
 Cada estabelecimento tem uma agenda e uma conta administrativa próprias. Os horários padrão vão de segunda a sábado, das 9h às 18h no fuso de São Paulo. O administrador pode ajustar horários e duração dos serviços pelo painel. A reserva considera a duração completa e os atendimentos existentes, em intervalos de início de 15 minutos, até 90 dias à frente. O cliente recebe a confirmação na própria página. O administrador consulta o dia, cria, remarca e cancela reservas.
 
-Em produção, publique o Next com HTTPS, mantenha a API atrás do proxy e persista as chaves de Data Protection do ASP.NET Core para preservar sessões entre reinícios e réplicas. Aplique os cinco arquivos de migração em ordem antes de iniciar a aplicação. Em instalações anteriores à proteção das tabelas na migração 001, reaplique `db/001-studiobook.sql` com o proprietário das tabelas e o esquema `public` como padrão. O script pode ser repetido e ativa RLS nas quatro tabelas iniciais, inclusive `salon_admin`, na mesma transação. A conexão PostgreSQL da API deve usar o proprietário das tabelas ou um papel de servidor com as permissões e políticas necessárias.
+Em produção, publique o Next com HTTPS, mantenha a API atrás do proxy e persista as chaves de Data Protection do ASP.NET Core para preservar sessões entre reinícios e réplicas. Aplique os seis arquivos de migração em ordem antes de iniciar a aplicação. Em instalações anteriores à proteção das tabelas na migração 001, reaplique `db/001-studiobook.sql` com o proprietário das tabelas e o esquema `public` como padrão. O script pode ser repetido e ativa RLS nas quatro tabelas iniciais, inclusive `salon_admin`, na mesma transação. A conexão PostgreSQL da API deve usar o proprietário das tabelas ou um papel de servidor com as permissões e políticas necessárias.
 
 ## Verificar o isolamento
 
@@ -102,3 +103,13 @@ A migração `db/005-admin-business.sql` precisa ser aplicada **depois** da 004 
 Para verificar em banco descartável, carregue as migrações 001 a 005, `db/demo.sql`, os administradores fictícios e `tests/admin-business-fixtures.sql`. Rode `node tests/admin-business.mjs` com `TEST_ORIGIN`, `TEST_EMAIL_A`, `TEST_PASSWORD_A`, `TEST_EMAIL_B`, `TEST_PASSWORD_B` e `TEST_BUSINESS_PAST_DAY` (último dia do mês anterior em São Paulo, AAAA-MM-DD). O teste altera dados e não deve usar produção.
 
 Ao publicar a proteção de cotação, atualize a API e o site juntos (se separados, atualize primeiro a API): a reserva pública envia `expectedPriceInCents` e `expectedMinutes`. Se preço ou duração diferirem, a API retorna 409 com os valores atuais sem ocupar a agenda, e o cliente precisa confirmar novamente. Não exige migração de banco.
+
+## ADM Master da plataforma
+
+O painel `/plataforma` usa uma conta única de proprietário, separada das contas de cada salão. Em um terminal seguro, gere o hash da senha longa do proprietário com `dotnet run --project api -- platform-owner-hash`, fornecendo a senha em `STUDIOBOOK_PLATFORM_PASSWORD` apenas no processo de geração. Apague a variável logo depois. Configure `PlatformOwner__Email` e `PlatformOwner__PasswordHash` no servidor, usando o gerenciador de segredos, e não versione a credencial. Sem essa configuração, o login Master fica desabilitado. Alterar a configuração e reiniciar todas as réplicas invalida as sessões Master anteriores. Use HTTPS e, se disponível, adicione autenticação multifator ou uma camada de acesso privado no proxy para `/plataforma` e `/api/platform` sem abrir acesso direto à API.
+
+Em bancos existentes, aplique `db/006-platform-owner.sql` antes de publicar a API e atualize Next e API juntos. Os estúdios e acessos atuais permanecem ativos e com gestão completa; a mudança solicita novo login nas sessões dos salões abertas antes dela. Novos estúdios ficam pausados até a ativação. Pausar retira o estabelecimento da busca e do catálogo, bloqueia novas reservas e alterações pelo link existente, e invalida as sessões administrativas sem apagar históricos. O link privado ainda permite consultar a reserva. Reativar não restaura sessões antigas. Não pause um salão com reservas futuras sem combinar o atendimento com ele.
+
+O Master cadastra o responsável, controla o status e cria ou redefine uma conta por estúdio. Também pode bloquear apenas o login do responsável, sem tirar o salão do ar. A senha temporária é exibida uma vez, expira em 48 horas e deve ser trocada no primeiro acesso; compartilhe-a por canal seguro. Gestão completa libera a administração do próprio local. Agenda somente leitura não permite editar nem consultar o financeiro. Clientes finais continuam sem conta e reservam como antes.
+
+Em um banco descartável com as migrações e dados de demonstração, configure `TEST_ORIGIN`, `TEST_PLATFORM_EMAIL`, `TEST_PLATFORM_PASSWORD`, `TEST_EMAIL_A` e `TEST_PASSWORD_A` e execute `node tests/platform-owner.mjs`. Não rode contra produção: o teste cria e altera estabelecimento fictício.
