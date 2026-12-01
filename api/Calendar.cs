@@ -14,7 +14,7 @@ static class Calendar
     const string SlotRules = """
         SELECT d.day, tick
         FROM requested_days d
-        JOIN "BarberShop" b ON b.slug=$1
+        JOIN "BarberShop" b ON b.slug=$1 AND b.platform_active
         JOIN "BarbershopService" s ON s."barbershopId"=b.id AND s.id=$2 AND s.active
         LEFT JOIN salon_day_hours h ON h.salon_id=b.id AND h.day=d.day
         CROSS JOIN LATERAL generate_series(d.day+COALESCE(h.opens,b.opens),
@@ -84,7 +84,7 @@ static class Calendar
             await using var conn=await db.OpenConnectionAsync();
             await using var tx=await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted);
             // Serialize check + insert for the same salon, also across API replicas.
-            await using var gate=new NpgsqlCommand("""SELECT id FROM "BarberShop" WHERE slug=$1 FOR UPDATE""",conn,tx);
+            await using var gate=new NpgsqlCommand("""SELECT id FROM "BarberShop" WHERE slug=$1 AND platform_active FOR UPDATE""",conn,tx);
             gate.Parameters.AddWithValue(slug);
             if(await gate.ExecuteScalarAsync() is not string salonId) return Results.NotFound();
             // Compare with the quote the customer saw while the same salon lock also protects service edits.
@@ -174,7 +174,7 @@ static class Calendar
         SELECT k.id,b.slug,b.nome,b.address,k.service_id,k.service_name,k.price_in_cents,k.starts_at,
                extract(epoch FROM k.ends_at-k.starts_at)::int/60,
                k.canceled_at IS NOT NULL, k.starts_at <= timezone('America/Sao_Paulo',clock_timestamp()),
-               k.starts_at > timezone('America/Sao_Paulo',clock_timestamp()) + b.cutoff_hours * interval '1 hour',k.revision,b.cutoff_hours
+               b.platform_active AND k.starts_at > timezone('America/Sao_Paulo',clock_timestamp()) + b.cutoff_hours * interval '1 hour',k.revision,b.cutoff_hours
         FROM booking k JOIN "BarberShop" b ON b.id=k.salon_id WHERE k.manage_hash=$1
         """;
 
@@ -203,7 +203,7 @@ static class Calendar
         // Same gate as new bookings. Competing requests cannot claim a candidate slot mid-move.
         await using var gate = new NpgsqlCommand("""
             SELECT b.slug FROM "BarberShop" b JOIN booking k ON b.id=k.salon_id
-            WHERE k.manage_hash=$1 FOR UPDATE OF b
+            WHERE k.manage_hash=$1 AND b.platform_active FOR UPDATE OF b
             """, conn, tx);
         gate.Parameters.AddWithValue(hash);
         if (await gate.ExecuteScalarAsync(ct) is not string slug) return Results.NotFound();

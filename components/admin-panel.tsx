@@ -3,7 +3,7 @@
 import { BarChart3, CalendarDays, ExternalLink, LogOut, Settings2, Sun, Users } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { type FormEvent, type KeyboardEvent, useCallback, useEffect, useRef, useState } from "react";
+import { type KeyboardEvent, useCallback, useEffect, useRef, useState } from "react";
 
 import { postJson, salonToday } from "@/lib/calendar";
 
@@ -35,7 +35,7 @@ function unauthorized(response: Response) {
   return response.status === 401 || response.status === 403;
 }
 
-export default function AdminPanel({ slug }: { slug: string }) {
+export default function AdminPanel({ slug, onSessionEnd }: { slug: string; onSessionEnd: () => void }) {
   const router = useRouter();
   const salon = encodeURIComponent(slug);
   const base = "/api/salons/" + salon;
@@ -182,17 +182,9 @@ export default function AdminPanel({ slug }: { slug: string }) {
     }
   }
 
-  async function login(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const data = new FormData(event.currentTarget);
-    if (await mutate("/login", { email: data.get("email"), password: data.get("password") })) {
-      setMode("loading");
-      setAgendaRevision((value) => value + 1);
-    }
-  }
-
   async function logout() {
     if (await mutate("/admin/logout", {})) {
+      onSessionEnd();
       authVersion.current += 1;
       setItems(null);
       setConfig(null);
@@ -253,19 +245,9 @@ export default function AdminPanel({ slug }: { slug: string }) {
     setMode("loading");
     setAgendaRevision((value) => value + 1);
   }}>Falha ao carregar. Tentar novamente</button>;
-  if (mode === "login") return <div className={screen + " max-w-md space-y-4"}>
-    <div>
-      <h2 className="text-lg font-semibold">Entrar na área administrativa</h2>
-      <p className="mt-1 text-sm text-muted-foreground">Use o e-mail e a senha de administração deste local.</p>
-    </div>
-    <form className="studio-form" onSubmit={(event) => void login(event)}>
-      <fieldset disabled={busy} className="grid gap-4">
-        <label>E-mail administrativo<input name="email" type="email" autoComplete="username" required /></label>
-        <label>Senha<input name="password" type="password" autoComplete="current-password" required /></label>
-        <button type="submit" className="min-h-11 w-fit">{busy ? "Entrando…" : "Entrar"}</button>
-      </fieldset>
-    </form>
-    {announcement}
+  if (mode === "login") return <div className={screen + " space-y-2"}>
+    <p role="status">Sua sessão ou permissão mudou.</p>
+    <button type="button" className={secondary} onClick={() => window.location.reload()}>Conferir acesso</button>
   </div>;
 
   return <section className="space-y-4">
