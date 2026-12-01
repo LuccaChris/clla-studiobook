@@ -30,7 +30,7 @@ ALTER TABLE public."BarbershopService" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.salon_admin ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.booking ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public."BarberShop", public."BarbershopService", public.salon_admin, public.booking FROM PUBLIC;
-DO $
+DO $studiobook_permissions$
 DECLARE api_role text;
 BEGIN
     FOREACH api_role IN ARRAY ARRAY['anon', 'authenticated'] LOOP
@@ -41,6 +41,6 @@ BEGIN
             );
         END IF;
     END LOOP;
-END $;
+END $studiobook_permissions$;
 
 COMMIT;
