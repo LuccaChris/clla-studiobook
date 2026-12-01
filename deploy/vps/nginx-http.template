@@ -1,0 +1,11 @@
+# Modelo HTTP para verificação de DNS/ACME. Não encaminha tráfego antes de HTTPS.
+server {
+    listen 80;
+    server_name DOMINIO_DO_STUDIOBOOK;
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/www/studiobook-acme;
+    }
+    location / {
+        return 301 https://$host$request_uri;
+    }
+}

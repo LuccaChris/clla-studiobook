@@ -1,12 +1,14 @@
 "use client";
 
-import { FormEvent, useEffect, useState, useSyncExternalStore } from "react";
+import Link from "next/link";
+import { FormEvent, useCallback, useEffect, useState, useSyncExternalStore } from "react";
 
 import { addCalendarDays, salonToday } from "@/lib/calendar";
 import {
   bookingAction, bookingDate, bookingLink, bookingPrice, type ClientBooking,
   downloadBooking, readFragment, saveCode, subscribeFragment,
 } from "@/lib/client-bookings";
+import { accountPost } from "@/lib/customer-account";
 
 async function copyBookingLink(code: string) {
   await navigator.clipboard.writeText(new URL(bookingLink(code), window.location.origin).href);
@@ -14,8 +16,14 @@ async function copyBookingLink(code: string) {
 
 type Loaded = { code: string; booking?: ClientBooking; error?: string };
 
-export default function BookingDetails() {
-  const code = useSyncExternalStore(subscribeFragment, readFragment, () => "");
+export default function BookingDetails({ accountId }: { accountId?: string }) {
+  const fragment = useSyncExternalStore(subscribeFragment, readFragment, () => "");
+  const code = accountId || fragment;
+  const request = useCallback((action: string, data: object) =>
+    accountId ? accountPost("/bookings/" + encodeURIComponent(accountId) + "/" + action, data)
+      : bookingAction(action, { ...data, code: fragment }), [accountId, fragment]);
+  const [claiming,setClaiming] = useState(false);
+  const [claimed,setClaimed] = useState(false);
   const [loaded, setLoaded] = useState<Loaded>();
   const [revision, setRevision] = useState(0);
   const [feedback, setFeedback] = useState("");
@@ -32,30 +40,30 @@ export default function BookingDetails() {
     let active = true;
     async function load() {
       try {
-        const response = await bookingAction("details", { code });
+        const response = await request("details", {});
         const value: Loaded = response.ok ? { code, booking: await response.json() } : {
-          code, error: response.status === 404 ? "Este link não corresponde a um agendamento." : "Não foi possível consultar o agendamento agora.",
+          code, error: response.status === 404 ? "Este agendamento não está disponível." : response.status === 401 ? "Entre na sua conta para consultar este agendamento." : "Não foi possível consultar o agendamento agora.",
         };
         if (active) setLoaded(value);
       } catch { if (active) setLoaded({ code, error: "Não foi possível consultar o agendamento agora." }); }
     }
     void load();
     return () => { active = false; };
-  }, [code, revision]);
+  }, [code, revision, request]);
 
   useEffect(() => {
     if (!code || !day || mode !== "move") return;
     let active = true;
     async function load() {
       try {
-        const response = await bookingAction("slots", { code, day });
+        const response = await request("slots", { day });
         const values: string[] | undefined = response.ok ? await response.json() : undefined;
         if (active) setChoices({ day, values });
       } catch { if (active) setChoices({ day }); }
     }
     void load();
     return () => { active = false; };
-  }, [code, day, mode, retrySlots]);
+  }, [code, day, mode, request, retrySlots]);
 
   const b = loaded?.code === code ? loaded?.booking : undefined;
   const options = choices?.day === day ? choices : undefined;
@@ -67,8 +75,8 @@ export default function BookingDetails() {
     if (!b?.canChange || busy || (action === "reschedule" && !time)) return;
     setBusy(true); setFeedback("");
     try {
-      const payload = { code, revision: b.revision, ...(action === "reschedule" ? { day, time } : {}) };
-      const response = await bookingAction(action, payload);
+      const payload = { revision: b.revision, ...(action === "reschedule" ? { day, time } : {}) };
+      const response = await request(action, payload);
       if (response.ok) {
         setFeedback(action === "cancel" ? "Agendamento cancelado." : "Novo horário confirmado.");
         resetMode();
@@ -86,6 +94,7 @@ export default function BookingDetails() {
   if (!loaded || loaded.code !== code) return <p role="status">Consultando agendamento…</p>;
   if (!b) return <div className="space-y-3">
     <p role="status">{loaded.error}</p>
+    {accountId && <Link className="underline" href="/agendamentos">Entrar em Meus agendamentos</Link>}
     <button className="underline" onClick={() => setRevision((value) => value + 1)}>Tentar novamente</button>
   </div>;
 
@@ -111,14 +120,24 @@ export default function BookingDetails() {
           <p className="text-sm text-muted-foreground">Se remarcar ou cancelar, atualize também o seu calendário.</p>
         </div>
       )}
-      <div className="flex flex-wrap gap-3">
+      {!accountId && <div className="flex flex-wrap gap-3">
         <button className="rounded-lg border px-3 py-2" onClick={async () => {
           try { await copyBookingLink(code); setFeedback("Link privado copiado. Não compartilhe com desconhecidos."); }
           catch { setFeedback("Não foi possível copiar. Use o endereço desta página."); }
         }}>Copiar link privado</button>
         <button className="rounded-lg border px-3 py-2" onClick={() => setFeedback(saveCode(code)
           ? "Agendamento salvo neste navegador." : "Não foi possível salvar neste navegador.")}>Salvar neste navegador</button>
-      </div>
+        {!claimed && <button className="rounded-lg border px-3 py-2" disabled={claiming} onClick={async () => {
+          setClaiming(true);setFeedback("");
+          try {
+            const response = await accountPost("/claim", { code });
+            if (response.ok) { setClaimed(true);setFeedback("Agendamento vinculado à sua conta."); }
+            else if (response.status === 401) setFeedback("Entre em Meus agendamentos e reabra este link para salvar na conta.");
+            else setFeedback("Não foi possível vincular este agendamento à conta.");
+          } catch { setFeedback("Falha na conexão. Tente novamente."); }
+          finally { setClaiming(false); }
+        }}>Salvar na minha conta</button>}
+      </div>}
       {b.status === "upcoming" && <p className="text-sm text-muted-foreground">
         {b.canChange ? `Você pode cancelar ou remarcar até ${b.changeCutoffHours} horas antes.`
           : "O prazo de cancelamento e remarcação online terminou. Entre em contato com o local."}

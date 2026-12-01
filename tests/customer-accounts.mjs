@@ -1,0 +1,95 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+
+const origin = process.env.TEST_ORIGIN;
+assert(origin,"Use exclusivamente banco PostgreSQL descartável.");
+const base="/api/salons/customer-account";
+const salon="/api/salons/studio-amaral";
+const guest="/api/salons/customer-bookings";
+const ids=[randomUUID().slice(0,8),randomUUID().slice(0,8)];
+const password="Teste-Conta-Ficticia-2026";
+const nextPassword="Nova-Senha-Ficticia-2026";
+const headers={"X-StudioBook":"1","Content-Type":"application/json"};
+const req=async (path,expected,data,cookie)=>{
+  const r=await fetch(origin+path,{method:data===undefined?"GET":"POST",headers:{...headers,...(cookie?{Cookie:cookie}:{})},
+    body:data===undefined?undefined:JSON.stringify(data)});
+  assert.equal(r.status,expected,path);
+  return r;
+};
+const json=(...args)=>req(...args).then(r=>r.json());
+const authCookie=r=>{
+  const item=r.headers.getSetCookie().find(c=>c.startsWith("studiobook.customer="));
+  assert(item);
+  assert.match(item,/httponly/i);
+  assert.match(item,/samesite=strict/i);
+  return item.split(";")[0];
+};
+async function register(suffix) {
+  const username="conta-"+suffix;
+  const r=await req(base+"/register",200,{username,password});
+  const data=await r.json();
+  assert.equal(data.username,username);
+  assert.match(data.recoveryKey,/^[a-f0-9]{64}$/);
+  return {username,cookie:authCookie(r),recovery:data.recoveryKey};
+}
+await req(base+"/history",401);
+await req(base+"/favorites",401);
+const a=await register(ids[0]), b=await register(ids[1]);
+await req(base+"/register",409,{username:a.username.toUpperCase(),password});
+await req("/api/platform/studios",401,undefined,a.cookie);
+await req(salon+"/admin/access",401,undefined,a.cookie);
+await req(base+"/login",401,{username:a.username,password:"incorreta"});
+const secondDevice=authCookie(await req(base+"/login",204,{username:a.username,password}));
+assert.equal((await json(base+"/session",200,undefined,secondDevice)).username,a.username);
+await req(base+"/favorites",204,{slug:"studio-amaral",saved:true},a.cookie);
+assert((await json(base+"/favorites",200,undefined,secondDevice)).some(x=>x.slug==="studio-amaral"));
+assert.deepEqual(await json(base+"/favorites",200,undefined,b.cookie),[]);
+await req(base+"/favorites",204,{slug:"studio-amaral",saved:false},secondDevice);
+assert.deepEqual(await json(base+"/favorites",200,undefined,a.cookie),[]);
+const catalog=await json(salon,200);
+const s=catalog.services[0];
+assert(s);
+const slotPath=salon+"/slots?";
+const slotDays=[];
+for(let i=7;i<18&&slotDays.length<3;i++){
+  const day=new Intl.DateTimeFormat("sv-SE",{timeZone:"America/Sao_Paulo",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date(Date.now()+i*864e5));
+  const slots=await json(slotPath+new URLSearchParams({serviceId:s.id,day}),200);
+  if(slots.length) slotDays.push({day,time:slots.at(-1)});
+}
+assert.equal(slotDays.length,3);
+const booking=(slot,cookie)=>json(salon+"/bookings",200,{...slot,serviceId:s.id,expectedPriceInCents:s.priceInCents,expectedMinutes:s.minutes,customer:"Conta QA"},cookie);
+const signed=await booking(slotDays[0],a.cookie);
+assert.equal(signed.savedToAccount,true);
+const anonymous=await booking(slotDays[1]);
+assert.equal(anonymous.savedToAccount,false);
+const accountHistory=(cookie)=>json(base+"/history",200,undefined,cookie).then(x=>x.items);
+const own=(await accountHistory(secondDevice))[0];
+assert.equal(own.serviceId,s.id);
+assert.equal(own.canRepeat,true);
+assert.deepEqual(await accountHistory(b.cookie),[]);
+const ownRoute=base+"/bookings/"+own.id;
+await req(ownRoute+"/details",401,{});
+await req(ownRoute+"/details",404,{},b.cookie);
+await req(ownRoute+"/slots",404,{day:slotDays[2].day},b.cookie);
+await req(ownRoute+"/cancel",404,{revision:0},b.cookie);
+const info=await json(ownRoute+"/details",200,{},secondDevice);
+const available=await json(ownRoute+"/slots",200,{day:slotDays[2].day},secondDevice);
+assert(available.includes(slotDays[2].time));
+await req(ownRoute+"/reschedule",204,{...slotDays[2],revision:info.revision},secondDevice);
+assert.equal((await json(guest+"/details",200,{code:signed.manageCode})).day,slotDays[2].day);
+await req(base+"/claim",401,{code:anonymous.manageCode});
+await req(base+"/claim",204,{code:anonymous.manageCode},secondDevice);
+await req(base+"/claim",404,{code:anonymous.manageCode},b.cookie);
+assert.equal((await accountHistory(a.cookie)).length,2);
+const version=await json(ownRoute+"/details",200,{},a.cookie);
+await req(ownRoute+"/cancel",204,{revision:version.revision},a.cookie);
+assert.equal((await json(guest+"/details",200,{code:signed.manageCode})).status,"cancelled");
+const recovery=await json(base+"/recover",200,{username:a.username,recoveryKey:a.recovery,password:nextPassword});
+assert.notEqual(recovery.recoveryKey,a.recovery);
+await req(base+"/recover",401,{username:a.username,recoveryKey:a.recovery,password});
+await req(base+"/session",401,undefined,secondDevice);
+const recovered=authCookie(await req(base+"/login",204,{username:a.username,password:nextPassword}));
+await req(base+"/delete",204,{password:nextPassword},recovered);
+await req(base+"/session",401,undefined,recovered);
+await req(guest+"/details",200,{code:anonymous.manageCode});
+console.log("PASS: conta opcional, dois dispositivos, isolamento, favorito, reserva visitante, vínculo, remarcação, recuperação e exclusão.");

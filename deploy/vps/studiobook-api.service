@@ -1,0 +1,25 @@
+[Unit]
+Description=StudioBook API (.NET)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=studiobook
+Group=studiobook
+WorkingDirectory=/srv/studiobook/current/api
+Environment=ASPNETCORE_ENVIRONMENT=Production
+Environment=ASPNETCORE_URLS=http://127.0.0.1:5080
+Environment=HOME=/var/lib/studiobook
+Environment=StudioBook__TrustLoopbackProxy=true
+EnvironmentFile=/etc/studiobook/api.env
+StateDirectory=studiobook
+ExecStart=/usr/bin/dotnet /srv/studiobook/current/api/StudioBook.dll
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+
+[Install]
+WantedBy=multi-user.target

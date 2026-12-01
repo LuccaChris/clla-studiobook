@@ -26,7 +26,7 @@ export default function SalonAccessPanel({ slug }: { slug: string }) {
 
   useEffect(() => {
     const controller = new AbortController();
-    void load(controller.signal).catch(() => {
+    void Promise.resolve().then(() => load(controller.signal)).catch(() => {
       if (!controller.signal.aborted) setError("Não foi possível conferir seu acesso.");
     });
     return () => controller.abort();

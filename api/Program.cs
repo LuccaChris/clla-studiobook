@@ -3,6 +3,7 @@ using System.Text.RegularExpressions;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.RateLimiting;
 using Npgsql;
@@ -45,10 +46,14 @@ builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationSc
     o.Events.OnRedirectToLogin = ctx => { ctx.Response.StatusCode = 401; return Task.CompletedTask; };
 });
 PlatformOwner.Configure(builder);
+CustomerAccounts.Configure(builder, db);
 builder.Services.AddRateLimiter(o =>
 {
     o.RejectionStatusCode = 429;
     o.AddFixedWindowLimiter("platform-login", limiter => { limiter.PermitLimit = 8; limiter.Window = TimeSpan.FromMinutes(1); });
+    o.AddPolicy("customer-auth", (HttpContext ctx) => RateLimitPartition.GetFixedWindowLimiter(
+        ctx.Connection.RemoteIpAddress?.ToString() ?? "", _ => new FixedWindowRateLimiterOptions
+        { PermitLimit = 24, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
     o.AddPolicy("customer", (HttpContext ctx) => RateLimitPartition.GetFixedWindowLimiter(
         ctx.Connection.RemoteIpAddress?.ToString() ?? "", _ => new FixedWindowRateLimiterOptions
         { PermitLimit = 120, Window = TimeSpan.FromMinutes(1) }));
@@ -57,6 +62,11 @@ builder.Services.AddRateLimiter(o =>
         { PermitLimit = 15, Window = TimeSpan.FromMinutes(1) }));
 });
 var app = builder.Build();
+if (builder.Configuration.GetValue<bool>("StudioBook:TrustLoopbackProxy"))
+    app.UseForwardedHeaders(new ForwardedHeadersOptions {
+        ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto,
+        ForwardLimit = 1
+    }); // Configure only with a loopback-bound API and a trusted proxy that replaces both headers.
 app.UseRateLimiter();
 app.UseAuthentication();
 app.UseAuthorization();
@@ -149,6 +159,7 @@ AdminExceptions.Map(admin, db);
 AdminSettings.Map(admin, db);
 Calendar.Map(salon, db);
 Calendar.MapCustomer(app, db);
+CustomerAccounts.Map(app, db);
 app.Run();
 
 record Login(string Email,string Password);
